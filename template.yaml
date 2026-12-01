@@ -1,0 +1,366 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: "Low-cost VPC CloudFormation template"
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: "Operation"
+        Parameters:
+          - EnableNATInstance
+
+      - Label:
+          default: "Environment"
+        Parameters:
+          - PrefixName
+
+      - Label:
+          default: "EC2 reference"
+        Parameters:
+          - InstanceType
+          - ImageId
+
+Parameters:
+  # Operation
+  EnableNATInstance:
+    Type: String
+    Description: Enable NAT Instance
+    Default: true
+    AllowedValues:
+      - true
+      - false
+
+  # Environment
+  PrefixName:
+    Type: String
+    Description: Prefix Name
+    Default: "cfn-network"
+
+  # EC2 reference
+  InstanceType:
+    Type: String
+    Description: EC2 Instance Type
+    Default: t4g.micro
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Description: EC2 AMI ID
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-minimal-kernel-default-arm64
+
+Conditions:
+  EnableNATInstance: !Equals [true, !Ref EnableNATInstance]
+
+Resources:
+  # VPC
+  Vpc01:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Ref PrefixName
+
+  # Subnet (Public)
+  SubnetPublic01:
+    Type: "AWS::EC2::Subnet"
+    Properties:
+      VpcId: !Ref Vpc01
+      AvailabilityZone: !Select
+        - 0
+        - Fn::GetAZs: !Ref "AWS::Region"
+      CidrBlock: 10.0.8.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-public-subnet01"
+  SubnetPublic02:
+    Type: "AWS::EC2::Subnet"
+    Properties:
+      VpcId: !Ref Vpc01
+      AvailabilityZone: !Select
+        - 1
+        - Fn::GetAZs: !Ref "AWS::Region"
+      CidrBlock: 10.0.16.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-public-subnet02"
+
+  # Subnet (Private)
+  SubnetPrivate01:
+    Type: "AWS::EC2::Subnet"
+    Properties:
+      VpcId: !Ref Vpc01
+      AvailabilityZone: !Select
+        - 0
+        - Fn::GetAZs: !Ref "AWS::Region"
+      CidrBlock: 10.0.108.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-private-subnet01"
+  SubnetPrivate02:
+    Type: "AWS::EC2::Subnet"
+    Properties:
+      VpcId: !Ref Vpc01
+      AvailabilityZone: !Select
+        - 1
+        - Fn::GetAZs: !Ref "AWS::Region"
+      CidrBlock: 10.0.116.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-private-subnet02"
+
+  # Subnet (DB)
+  SubnetDb01:
+    Type: "AWS::EC2::Subnet"
+    Properties:
+      VpcId: !Ref Vpc01
+      AvailabilityZone: !Select
+        - 0
+        - Fn::GetAZs: !Ref "AWS::Region"
+      CidrBlock: 10.0.112.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-db-subnet01"
+  SubnetDb02:
+    Type: "AWS::EC2::Subnet"
+    Properties:
+      VpcId: !Ref Vpc01
+      AvailabilityZone: !Select
+        - 1
+        - Fn::GetAZs: !Ref "AWS::Region"
+      CidrBlock: 10.0.120.0/24
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-db-subnet02"
+
+  # Internet Gateway
+  Igw01:
+    Type: "AWS::EC2::InternetGateway"
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-igw01"
+  Igw01Attach:
+    Type: "AWS::EC2::VPCGatewayAttachment"
+    Properties:
+      VpcId: !Ref Vpc01
+      InternetGatewayId: !Ref Igw01
+
+  # Route Table (Public)
+  RtbPublic01:
+    Type: "AWS::EC2::RouteTable"
+    DependsOn: Igw01Attach
+    Properties:
+      VpcId: !Ref Vpc01
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-public-rtb01"
+  RoutePublic01:
+    Type: "AWS::EC2::Route"
+    Properties:
+      RouteTableId: !Ref RtbPublic01
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref Igw01
+  RtbAssocicationPublic01:
+    Type: "AWS::EC2::SubnetRouteTableAssociation"
+    Properties:
+      RouteTableId: !Ref RtbPublic01
+      SubnetId: !Ref SubnetPublic01
+  RtbAssocicationPublic02:
+    Type: "AWS::EC2::SubnetRouteTableAssociation"
+    Properties:
+      RouteTableId: !Ref RtbPublic01
+      SubnetId: !Ref SubnetPublic02
+
+  # Route Table (Private)
+  RtbPrivate01:
+    Type: "AWS::EC2::RouteTable"
+    DependsOn: Igw01Attach
+    Properties:
+      VpcId: !Ref Vpc01
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-private-rtb01"
+  RoutePrivate01:
+    Type: AWS::EC2::Route
+    Condition: EnableNATInstance
+    Properties:
+      RouteTableId: !Ref RtbPrivate01
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NATEC201
+  RtbAssocicationPrivate01:
+    Type: "AWS::EC2::SubnetRouteTableAssociation"
+    Properties:
+      RouteTableId: !Ref RtbPrivate01
+      SubnetId: !Ref SubnetPrivate01
+  RtbAssocicationPrivate02:
+    Type: "AWS::EC2::SubnetRouteTableAssociation"
+    Properties:
+      RouteTableId: !Ref RtbPrivate01
+      SubnetId: !Ref SubnetPrivate02
+
+  # Route Table (DB)
+  RtbDb01:
+    Type: "AWS::EC2::RouteTable"
+    Properties:
+      VpcId: !Ref Vpc01
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-db-rtb01"
+  RtbAssocicationDb01:
+    Type: "AWS::EC2::SubnetRouteTableAssociation"
+    Properties:
+      RouteTableId: !Ref RtbDb01
+      SubnetId: !Ref SubnetDb01
+  RtbAssocicationDb02:
+    Type: "AWS::EC2::SubnetRouteTableAssociation"
+    Properties:
+      RouteTableId: !Ref RtbDb01
+      SubnetId: !Ref SubnetDb02
+
+  # SG (In-self)
+  SgInSelf01:
+    Type: "AWS::EC2::SecurityGroup"
+    Properties:
+      GroupName: !Sub "${PrefixName}-in-self-sg01"
+      GroupDescription: !Sub "${PrefixName}-in-self-sg01"
+      VpcId: !Ref Vpc01
+      SecurityGroupEgress:
+        - CidrIp: 127.0.0.1/32
+          IpProtocol: "-1"
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-in-self-sg01"
+  SgInSelf01Ingress01:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt SgInSelf01.GroupId
+      IpProtocol: -1
+      SourceSecurityGroupId: !GetAtt SgInSelf01.GroupId
+
+  # SG (Out-all)
+  SgOutAll01:
+    Type: "AWS::EC2::SecurityGroup"
+    Properties:
+      GroupName: !Sub "${PrefixName}-out-all-sg01"
+      GroupDescription: !Sub "${PrefixName}-out-all-sg01"
+      VpcId: !Ref Vpc01
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-out-all-sg01"
+  SgOutAll01Egress01:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !GetAtt SgOutAll01.GroupId
+      IpProtocol: -1
+      CidrIp: "0.0.0.0/0"
+
+  # RDS Subnet group
+  RDSSubnetGroup01:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupName: !Ref PrefixName
+      DBSubnetGroupDescription: !Ref PrefixName
+      SubnetIds:
+        - !Ref SubnetDb01
+        - !Ref SubnetDb02
+
+  # IAM Role (NAT instance)
+  NATIAMRole01:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${PrefixName}-nat"
+      Path: /
+      AssumeRolePolicyDocument:
+        Version: 2012-10-17
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - ec2.amazonaws.com
+            Action:
+              - sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonEC2RoleforSSM
+  NATIAMRole01Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Path: /
+      Roles:
+        - !Ref NATIAMRole01
+
+  # EC2 (NAT instance)
+  NATEC201:
+    Type: AWS::EC2::Instance
+    Condition: EnableNATInstance
+    CreationPolicy:
+      ResourceSignal:
+        Count: "1"
+        Timeout: PT15M
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref NATIAMRole01Profile
+      NetworkInterfaces:
+        - AssociatePublicIpAddress: true
+          DeviceIndex: "0"
+          SubnetId: !GetAtt SubnetPublic01.SubnetId
+          GroupSet:
+            - !GetAtt SgInSelf01.GroupId
+            - !GetAtt SgOutAll01.GroupId
+      SourceDestCheck: false
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs:
+            VolumeType: gp3
+            VolumeSize: 8
+            DeleteOnTermination: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${PrefixName}-nat"
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euo pipefail
+          # Set hostname
+          hostnamectl set-hostname "${PrefixName}-nat"
+          # Set timezone
+          timedatectl set-timezone "Asia/Tokyo"
+          # Install nftables
+          dnf install -y --setopt=install_weak_deps=False nftables
+          # Delete ec2-user
+          userdel -r ec2-user
+          # Install amazon-ssm-agent
+          dnf install -y https://s3.amazonaws.com/ec2-downloads-windows/SSMAgent/latest/linux_arm64/amazon-ssm-agent.rpm
+          # Install other packages
+          dnf install -y --setopt=install_weak_deps=False mariadb105 unzip wget zip
+          # Set NAT settings
+          IFACE=$(ip -o route show default | awk '{print $5; exit}')
+          if [ -z "$IFACE" ]; then
+            echo "default route interface not found" >&2
+            exit 1
+          fi
+          cat > /etc/sysconfig/nftables.conf <<EOF
+          #!/usr/sbin/nft -f
+          flush ruleset
+          table ip nat {
+              chain postrouting {
+                  type nat hook postrouting priority srcnat; policy accept;
+                  oifname "${!IFACE}" masquerade
+              }
+          }
+          table ip filter {
+              chain forward {
+                  type filter hook forward priority filter; policy accept;
+              }
+          }
+          EOF
+          systemctl daemon-reload
+          systemctl enable --now nftables
+          nft -f /etc/sysconfig/nftables.conf
+          # Set IP forwarding
+          echo "net.ipv4.conf.all.forwarding=1" >> /etc/sysctl.d/99-sysctl.conf
+          sysctl -p /etc/sysctl.d/99-sysctl.conf
+          # Set cfn-signal
+          dnf install -y --setopt=install_weak_deps=False aws-cfn-bootstrap
+          /opt/aws/bin/cfn-signal -e $? --stack ${AWS::StackName} --resource NATEC201 --region ${AWS::Region}
